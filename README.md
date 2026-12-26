@@ -1,6 +1,6 @@
 # AIS Stream · Forecast error at sea
 
-[Explore held-out records](https://rafay-qureshi.netlify.app/#work) · [Metrics](metrics.json) · [Rebuild the experiment](evaluate_ais.py)
+[Explore held-out records](https://rafay-qureshi.netlify.app/#ais) · [Metrics](metrics.json) · [Rebuild the experiment](evaluate_ais.py)
 
 How much will a constant-course vessel forecast miss by after one minute? A random forest estimates that distance using only information available at the forecast origin. The target is the magnitude of the position error in metres. Collision probabilities are outside this experiment.
 
