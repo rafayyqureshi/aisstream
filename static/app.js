@@ -12,7 +12,6 @@ document.addEventListener('DOMContentLoaded', () => {
 // ---------------
 // 2) Zmienne globalne
 // ---------------
-const API_KEY = "Ais-mon";  // Klucz API testowy
 
 let map;
 let markerClusterGroup;
@@ -145,7 +144,7 @@ async function initLiveApp() {
 async function fetchShips() {
   showSpinner('ships-spinner');
   try {
-    const res = await fetch('/ships', { headers: { 'X-API-Key': API_KEY } });
+    const res = await fetch('/ships');
     if (!res.ok) throw new Error(`HTTP ${res.status} - ${res.statusText}`);
     const data = await res.json();
     updateShips(data);
@@ -267,7 +266,7 @@ async function fetchCollisions() {
   showSpinner('collisions-spinner');
   try {
     const url = `/collisions?max_cpa=${cpaFilter}&max_tcpa=${tcpaFilter}`;
-    const res = await fetch(url, { headers: { 'X-API-Key': API_KEY } });
+    const res = await fetch(url);
     if (!res.ok) throw new Error(`HTTP ${res.status} – ${res.statusText}`);
     collisionsData = await res.json() || [];
     updateCollisionsList();
@@ -289,7 +288,7 @@ function updateCollisionsList() {
   if (!collisionsData || collisionsData.length === 0) {
     const noItem = document.createElement('div');
     noItem.classList.add('collision-item');
-    noItem.innerHTML = '<i>No collisions currently.</i>';
+    noItem.innerHTML = '<i>No matching pairs in received data.</i>';
     collisionList.appendChild(noItem);
     return;
   }
@@ -320,7 +319,7 @@ function updateCollisionsList() {
   if (finalColls.length === 0) {
     const d = document.createElement('div');
     d.classList.add('collision-item');
-    d.innerHTML = '<i>No collisions currently.</i>';
+    d.innerHTML = '<i>No matching pairs in received data.</i>';
     collisionList.appendChild(d);
     return;
   }
@@ -622,3 +621,14 @@ function computeDistanceNm(lat1, lon1, lat2, lon2) {
   const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
   return R_NM * c;
 }
+async function refreshSource() {
+  const label = document.getElementById('feed');
+  try {
+    const status = await (await fetch('/api/status')).json();
+    label.textContent = 'AISStream · ' + status.state + ' · ' + status.vessels + ' vessels';
+  } catch {
+    label.textContent = 'Source unavailable';
+  }
+}
+refreshSource();
+setInterval(refreshSource, 10000);

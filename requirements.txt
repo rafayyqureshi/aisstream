@@ -1,6 +1,6 @@
-Flask==2.3.2
+Flask>=3.1,<4
 python-dotenv==0.21.0
 websockets==15.0.1
 certifi==2025.1.31
-numpy==1.24.4
-gunicorn==21.2.0
+numpy>=1.26
+gunicorn>=23

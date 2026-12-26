@@ -1,0 +1,25 @@
+{
+  "source": "https://raw.githubusercontent.com/movingpandas/movingpandas-examples/76ef15d4200ccb6c9d9971cdd3c3cfc86df05a76/data/ais.gpkg",
+  "rows": 84702,
+  "vessels": 100,
+  "train_rows": 10084,
+  "test_rows": 1794,
+  "train_ships": 49,
+  "test_ships": 17,
+  "features": [
+    "SOG",
+    "sin",
+    "cos",
+    "turn",
+    "accel",
+    "gap"
+  ],
+  "median_position_error_m": 17.178138311467436,
+  "p90_position_error_m": 115.03227052343725,
+  "baseline_mae_m": 34.7987609121202,
+  "forest_mae_m": 21.751526389283253,
+  "equal_vessel_mae_m": {
+    "baseline": 38.46992572130448,
+    "loss": 29.285044689266027
+  }
+}

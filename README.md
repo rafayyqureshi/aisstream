@@ -1,70 +1,38 @@
-# AIS Stream — Maritime Data & Risk Dashboard
+# AIS Stream · Forecast error at sea
 
-**Python · Flask · WebSockets · Vessel telemetry**
+[Explore held-out records](https://rafay-qureshi.netlify.app/#work) · [Metrics](metrics.json) · [Rebuild the experiment](evaluate_ais.py)
 
-A development prototype for ingesting AIS vessel messages, inspecting vessel positions and exploring trajectory and collision-risk calculations through a web interface.
+How much will a constant-course vessel forecast miss by after one minute? A random forest estimates that distance using only information available at the forecast origin. The target is the magnitude of the position error in metres. Collision probabilities are outside this experiment.
 
-## What is included
+## Held-out results
 
-- AIS position and ship-static message handling.
-- Flask JSON APIs for vessel and risk data.
-- Closest-point-of-approach calculations and trajectory views.
-- Risk summaries and heatmap data.
-- A history interface with example response data.
-- Separate live and historical cloud-processing scripts.
+| Estimate of the miss distance | Mean absolute error | MAE averaged equally across ships |
+| --- | ---: | ---: |
+| Median miss on the training set | 34.80 m | 38.47 m |
+| Random forest | **21.75 m** | **29.29 m** |
 
-The risk and trajectory components are prototype calculations and heuristics. This repository does not establish a validated navigation system or a benchmarked predictive model.
+The underlying dead-reckoning forecast itself had a median position error of 17.18 m and a 90th percentile error of 115.03 m. The forest estimates that forecast's error without changing its coordinates.
+
+## Data and method
+
+[Danish Maritime Authority observations via MovingPandas](https://github.com/movingpandas/movingpandas-examples/blob/76ef15d4200ccb6c9d9971cdd3c3cfc86df05a76/2-analysis-examples/ship-data.ipynb) cover Gothenburg on 5 July 2017. The pipeline verifies the GeoPackage digest and reads 84,702 reports from 100 vessels. It removes invalid courses, speeds above 60 knots and duplicate vessel timestamps. Origins need at least 2 knots, a previous report 1–30 seconds earlier and an observed endpoint exactly 60 seconds later.
+
+- A seeded split by MMSI separates 10,084 training cases from 49 ships and 1,794 test cases from 17 different ships. The remaining vessels had no eligible pairs.
+- Features include speed, sine and cosine of course, turn rate, speed change per second and reporting interval. Geographic distances use a local approximation.
+- The archive exposes 100 time-ordered cases spaced evenly by row index across the test set. Scores use all test cases. Nearby windows overlap, and busy vessels contribute more windows. This single port and day cannot establish generalization to other waters.
 
 ## Run locally
 
-Create and activate a virtual environment, then install dependencies and start the development entry point:
+Use Python 3.12. The archive works offline with the bundled observations and requires no credentials.
 
-~~~bash
+```sh
 python -m pip install -r requirements.txt
-python app_demo.py
-~~~
+python -m unittest test_records
+python app.py
+```
 
-Open http://localhost:5000/. The development entry point also attempts to connect to AIS Stream; live ingestion requires AISSTREAM_TOKEN in the local environment.
+Open [the archive](http://localhost:5000/). The JSON endpoints are `/api/history` and `/api/evaluation`. To regenerate both files, install `benchmark-requirements.txt` and run `python evaluate_ais.py`. The script downloads a pinned GeoPackage or verifies a local ais.gpkg file.
 
-Keep service tokens in environment variables or a local .env file. Do not commit credentials.
+## Optional live mode
 
-## HTTP interface
-
-| Route | Purpose |
-| --- | --- |
-| / | Vessel dashboard |
-| /history | History interface |
-| /api/vessels | Vessel records |
-| /api/collisions | Collision candidate data |
-| /api/trajectories | Trajectory output |
-| /api/risk_assessment | Risk summaries |
-| /api/heatmap | Heatmap data |
-| /api/status | Service status |
-
-app.py also exposes additional compatibility and status routes. Example history responses in app_demo.py are fixtures rather than a complete historical-data service.
-
-## Code map
-
-| Path | Purpose |
-| --- | --- |
-| app.py, app_demo.py | Flask application entry points |
-| ais_stream.py | AIS message ingestion and Pub/Sub publishing |
-| cpa_utils.py, collision_dofn.py | Geometry and collision-processing helpers |
-| pipeline_live.py | Live cloud-processing pipeline |
-| pipeline_history.py | Historical processing pipeline |
-| templates/, static/ | Dashboard interface |
-| wsgi.py | WSGI entry point |
-
-The optional cloud pipelines require their own Google Cloud resources and additional pipeline dependencies; the HTTP application's requirements file is not a complete cloud-deployment specification.
-
-## Deployment entry point
-
-The repository includes a WSGI entry point for a configured web environment:
-
-~~~bash
-gunicorn wsgi:app
-~~~
-
-Configuration, credentials and stream connectivity must be supplied by the hosting environment.
-
-[Software engineering portfolio](https://github.com/rafayyqureshi/rafay-portfolio)
+Set AISSTREAM_TOKEN in the server environment before starting one worker with `gunicorn -w 1 wsgi:app`. The live map at `/live` uses AISStream reports near Gothenburg. Missing credentials leave the feed disabled. Check `/api/status` for the connection state. The map uses external tiles. Routes for vessels, trajectories and proximity scores are separate from the offline experiment. Projections assume constant velocity and proximity scores are heuristic. Research only, unsuitable for navigation.

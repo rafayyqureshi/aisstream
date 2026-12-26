@@ -21,12 +21,9 @@ except ImportError:
     NUMPY_AVAILABLE = False
     print("NumPy not available, using math module instead")
 
-# ML components would typically be imported here
-# For demo purposes, we'll simulate ML functionality
-# import tensorflow as tf
-# from sklearn.ensemble import RandomForestClassifier
+from pathlib import Path
+from html import escape
 
-##################################################
 # Inicjalizacja Flask
 ##################################################
 app = Flask(__name__, static_folder='static', template_folder='templates')
@@ -35,10 +32,12 @@ app = Flask(__name__, static_folder='static', template_folder='templates')
 # Wczytanie zmiennych
 ##################################################
 load_dotenv()
-API_KEY_REQUIRED = os.getenv("API_KEY", "Ais-mon")
-AISSTREAM_TOKEN = os.getenv('AISSTREAM_TOKEN', '8f8affb0553d1cc4361693feb9f93a7a96dc0669')
+AISSTREAM_TOKEN = os.environ.get("AISSTREAM_TOKEN", "").strip()
+ROOT = Path(__file__).resolve().parent
+CASES = json.loads((ROOT / "static/cases.json").read_text())
+METRICS = json.loads((ROOT / "metrics.json").read_text())
+FEED = "disabled" if not AISSTREAM_TOKEN else "waiting"
 
-##################################################
 # Global data stores
 ##################################################
 # Store for ships and collision data
@@ -48,19 +47,19 @@ COLLISION_DATA = []
 data_lock = threading.Lock()
 # Ship static data
 SHIP_STATIC_DATA = {}
-# Historical trajectory data for ML prediction
+# Historical trajectory data for projection
 SHIP_HISTORY = defaultdict(list)  # mmsi -> list of positions
-# ML prediction cache
+# projection cache
 TRAJECTORY_PREDICTIONS = {}  # mmsi -> list of predicted positions
 RISK_ASSESSMENT = {}  # collision_id -> risk details
 
 ##################################################
-# ML Model Configuration
+# Projection Configuration
 ##################################################
-# In a real implementation, these would be loaded from saved models
+
 PREDICTION_HORIZON = 30  # minutes
 PREDICTION_STEPS = 10  # number of future positions to predict
-UNCERTAINTY_LEVELS = [0.1, 0.3, 0.5]  # confidence intervals (68%, 95%, 99%)
+
 
 ##################################################
 # AIS Stream Processing Functions
@@ -83,7 +82,7 @@ def process_ship_static_data(message: dict):
 
     with data_lock:
         SHIP_STATIC_DATA[mmsi] = {
-            "ship_name": ship_name,
+            "ship_name": escape(str(ship_name)),
             "dim_a": to_float(dimension.get("A")),
             "dim_b": to_float(dimension.get("B")),
             "dim_c": to_float(dimension.get("C")),
@@ -122,9 +121,9 @@ def process_position_report(message: dict):
             time_received_str = time_received_str.replace("+00:00", "Z")
     
     # Filter: only process if SOG >= 2 and coordinates are valid
-    if sog is None or sog < 2:
+    if not isinstance(sog, (int, float)) or not 2 <= sog < 102.3 or not isinstance(cog, (int, float)) or not 0 <= cog < 360:
         return None
-    if not is_valid_coordinate(latitude) or not is_valid_coordinate(longitude):
+    if not is_valid_coordinate(latitude) or abs(latitude) >= 90 or not is_valid_coordinate(longitude):
         return None
 
     # Get static data if available
@@ -142,12 +141,6 @@ def process_position_report(message: dict):
     length = dim_a + dim_b
     width = dim_c + dim_d
     
-    # If dimensions are missing, use defaults based on ship type
-    if length <= 0:
-        length = 100  # Default length
-    if width <= 0:
-        width = 20  # Default width
-
     ship_data = {
         "mmsi": mmsi,
         "ship_name": ship_name,
@@ -157,8 +150,8 @@ def process_position_report(message: dict):
         "cog": cog,
         "heading": heading,
         "timestamp": time_received_str,
-        "length": length,
-        "width": width
+        "length": length or None,
+        "width": width or None
     }
     
     # Store position in historical data for trajectory prediction
@@ -182,16 +175,10 @@ def process_position_report(message: dict):
 
 def compute_cpa_tcpa(shipA, shipB):
     """Simplified CPA/TCPA calculation between two ships"""
-    # This is a simple placeholder - for a real implementation, you would use 
-    # more sophisticated calculations from the original app
-    import math
-    
-    # Convert speed and course to vectors
+    reference = math.radians((shipA["latitude"] + shipB["latitude"]) / 2)
     def to_xy(lat, lon):
-        x = lon * 60 * math.cos(math.radians(lat))
-        y = lat * 60
-        return x, y
-        
+        return lon * 60 * math.cos(reference), lat * 60
+
     def cog_to_vector(cog, sog):
         rad = math.radians(cog)
         vx = sog * math.sin(rad)
@@ -222,17 +209,13 @@ def compute_cpa_tcpa(shipA, shipB):
     
     cpa = math.sqrt((xA_cpa - xB_cpa)**2 + (yA_cpa - yB_cpa)**2)
     
-    return cpa, tcpa
+    return cpa, tcpa * 60
 
 ##################################################
-# ML Prediction Functions
+# Projection Functions
 ##################################################
 def predict_trajectory(mmsi):
-    """
-    Predict future trajectory based on historical positions
-    In a real implementation, this would use a trained ML model
-    Here we'll use a simple physics-based model for demonstration
-    """
+    """Constant-course projection, separate from the offline regression experiment."""
     with data_lock:
         history = SHIP_HISTORY.get(mmsi, [])
     
@@ -272,29 +255,18 @@ def predict_trajectory(mmsi):
         pred_lon = lon + lon_component * time_delta
         pred_time = (current_time + timedelta(minutes=time_delta)).isoformat().replace("+00:00", "Z")
         
-        # Add some randomness to simulate uncertainty (would be model-based in reality)
-        uncertainties = []
-        for level in UNCERTAINTY_LEVELS:
-            # Uncertainty grows with time
-            radius = level * step * sog * 0.02  # nautical miles
-            uncertainties.append(radius)
-        
         predictions.append({
             "latitude": pred_lat,
             "longitude": pred_lon,
             "timestamp": pred_time,
-            "uncertainty": uncertainties,
+            "method": "constant velocity",
             "step": step
         })
     
     return predictions
 
 def assess_collision_risk(collision):
-    """
-    Perform advanced risk assessment for a collision
-    In a production system, this would use an ensemble of ML models
-    Here we'll use a simple rule-based approach for demonstration
-    """
+    """Rule-based proximity score, not a probability."""
     ship_a = collision["ship_a"]
     ship_b = collision["ship_b"]
     cpa = collision["cpa"]
@@ -326,14 +298,11 @@ def assess_collision_risk(collision):
     
     overall_risk = sum(risk_factors[k] * weights[k] for k in weights)
     
-    # Calculate uncertainty based on data quality
-    uncertainty = 0.2  # Base uncertainty
     
     return {
         "collision_id": collision["id"],
         "overall_risk": overall_risk,
         "risk_factors": risk_factors,
-        "uncertainty": uncertainty,
         "explanation": {
             "cpa_factor": f"CPA of {cpa:.2f} nm contributes {risk_factors['cpa_risk']:.2f} to risk",
             "tcpa_factor": f"TCPA of {tcpa:.2f} min contributes {risk_factors['tcpa_risk']:.2f} to risk",
@@ -342,8 +311,8 @@ def assess_collision_risk(collision):
         }
     }
 
-def update_ml_predictions():
-    """Update ML predictions for all vessels and collisions"""
+def update_projections():
+    """Update projections for all vessels and collisions"""
     global TRAJECTORY_PREDICTIONS, RISK_ASSESSMENT
     
     # Update trajectory predictions for all vessels
@@ -381,6 +350,8 @@ def check_collisions():
     
     # Only check for collisions if we have at least 2 ships
     if len(ships) < 2:
+        with data_lock:
+            COLLISION_DATA = []
         return
     
     # Check each pair of ships
@@ -422,158 +393,52 @@ def check_collisions():
     with data_lock:
         COLLISION_DATA = new_collisions
 
+def ingest(message):
+    global SHIPS_DATA, FEED
+    if not isinstance(message.get("MetaData", {}).get("MMSI"), int):
+        return
+    if message.get("MessageType") == "ShipStaticData":
+        process_ship_static_data(message)
+        return
+    ship = process_position_report(message)
+    if ship:
+        with data_lock:
+            SHIPS_DATA = [r for r in SHIPS_DATA if r["mmsi"] != ship["mmsi"]] + [ship]
+            FEED = "receiving"
+
+
 async def connect_ais_stream():
-    global SHIPS_DATA, COLLISION_DATA
-    uri = "wss://stream.aisstream.io/v0/stream"
-    ssl_context = ssl.create_default_context(cafile=certifi.where())
-    
-    # Much more verbose debugging
-    print(f"\n\n🔍 DEBUGGING CONNECTION ISSUES 🔍")
-    print(f"Token being used: {AISSTREAM_TOKEN}")
-    print(f"Token length: {len(AISSTREAM_TOKEN)}")
-    print(f"Host environment: {os.environ.get('RAILWAY_ENVIRONMENT', 'local')}")
-    print(f"URI: {uri}")
-    print(f"SSL context: {ssl_context}")
-    
-    # Shorter reconnect cycle
-    connection_attempts = 0
-    max_attempts = 10000  # Keep trying basically forever
-    reconnect_delay = 5
-    
+    global FEED
     while True:
         try:
-            connection_attempts += 1
-            print(f"🔄 Connection attempt {connection_attempts}...")
-            
-            # Using very basic connection parameters
-            print(f"Creating websocket connection to {uri}")
-            async with websockets.connect(
-                uri, 
-                ping_interval=10,
-                ping_timeout=30, 
-                close_timeout=30,
-                ssl=ssl_context,
-                extra_headers={"User-Agent": "AIS Collision Detection System/1.0"}
-            ) as websocket:
-                # Subscribe to AIS messages
-                subscribe_message = {
+            async with websockets.connect("wss://stream.aisstream.io/v0/stream") as ws:
+                await ws.send(json.dumps({
                     "APIKey": AISSTREAM_TOKEN,
-                    "MessageType": "Subscribe",
-                    "BoundingBoxes": [
-                        [[49.0, -8.0], [55.0, 8.0]],  # English Channel & North Sea 
-                        [[35.0, -10.0], [45.0, 5.0]],  # Mediterranean area
-                        [[20.0, -80.0], [40.0, -60.0]]  # North American eastern coast
-                    ],
-                    "OutputFormat": "JSON",
-                    "Compression": "None",
-                    "BufferSize": 1,
-                    "FilterMessageTypes": ["PositionReport", "ShipStaticData"]
-                }
-                
-                # Send subscription with stringent timeout
-                print(f"⏳ Sending subscription message to AIS Stream...")
-                message_json = json.dumps(subscribe_message)
-                await asyncio.wait_for(websocket.send(message_json), timeout=10.0)
-                print("✅ Successfully sent subscription message")
-                
-                # Wait for acknowledgment with timeout
-                print("⏳ Waiting for subscription acknowledgment...")
-                try:
-                    response = await asyncio.wait_for(websocket.recv(), timeout=10.0)
-                    print(f"✅ Received subscription response: {response}")
-                except asyncio.TimeoutError:
-                    print("⚠️ No subscription response received, continuing anyway")
-                
-                print("🌊 Starting to process AIS messages...")
-                # Process messages
-                message_count = 0
-                last_message_time = time.time()
-                
-                async for message_json in websocket:
-                    try:
-                        message_count += 1
-                        last_message_time = time.time()
-                        
-                        if message_count % 10 == 1:
-                            print(f"📊 Processed {message_count} messages so far, {len(SHIPS_DATA)} ships tracked")
-                        
-                        message = json.loads(message_json)
-                        msg_type = message.get("MessageType")
-                        
-                        if msg_type == "ShipStaticData":
-                            process_ship_static_data(message)
-                        elif msg_type == "PositionReport":
-                            ship_data = process_position_report(message)
-                            if ship_data:
-                                # Update the ships data with the new ship information
-                                with data_lock:
-                                    # Remove the old ship data if it exists
-                                    SHIPS_DATA = [s for s in SHIPS_DATA if s["mmsi"] != ship_data["mmsi"]]
-                                    # Add the new ship data
-                                    SHIPS_DATA.append(ship_data)
-                                    # Keep only the last 100 ships
-                                    if len(SHIPS_DATA) > 100:
-                                        SHIPS_DATA = SHIPS_DATA[-100:]
-                                
-                                # Check for collisions after receiving new ship data
-                                check_collisions()
-                    except json.JSONDecodeError as e:
-                        print(f"⚠️ JSON decode error: {e}")
-                        continue
-                    except Exception as e:
-                        print(f"⚠️ Error processing AIS message: {e}")
-                        continue
-                        
-                    # Watchdog - if no messages for 60 seconds, reconnect
-                    if time.time() - last_message_time > 60:
-                        print("⚠️ No messages received for 60 seconds, forcing reconnection...")
-                        break
-                        
-        except websockets.exceptions.ConnectionClosed as e:
-            print(f"⚠️ Websocket connection closed: {e}")
-        except asyncio.exceptions.TimeoutError:
-            print(f"⚠️ Websocket connection timeout")
-        except Exception as e:
-            print(f"⚠️ Connection error: {e}, {type(e).__name__}")
-            import traceback
-            traceback.print_exc()
-        
-        # Very short reconnect delay
-        print(f"🔄 Reconnecting to AIS Stream in {reconnect_delay} seconds...")
-        await asyncio.sleep(reconnect_delay)
+                    "BoundingBoxes": [[[57.60, 11.70], [57.75, 12.00]]],
+                    "FilterMessageTypes": ["PositionReport", "ShipStaticData"],
+                }))
+                FEED = "connected"
+                async for raw in ws:
+                    msg = json.loads(raw)
+                    if "error" in msg or "Error" in msg:
+                        FEED = "provider error"
+                        return
+                    ingest(msg)
+        except Exception:
+            FEED = "disconnected"
+        await asyncio.sleep(15)
 
-def start_ais_stream():
-    """Start the AIS Stream in a separate thread"""
-    def run_async_loop():
-        loop = asyncio.new_event_loop()
-        asyncio.set_event_loop(loop)
-        loop.run_until_complete(connect_ais_stream())
-    
-    thread = threading.Thread(target=run_async_loop)
-    thread.daemon = True
-    thread.start()
-    return thread
 
-def start_ml_predictions():
-    """Start the ML prediction loop in a separate thread"""
-    def run_prediction_loop():
-        while True:
-            try:
-                update_ml_predictions()
-            except Exception as e:
-                print(f"Error updating ML predictions: {e}")
-            
-            # Update predictions every 15 seconds
-            time.sleep(15)
-    
-    thread = threading.Thread(target=run_prediction_loop)
-    thread.daemon = True
-    thread.start()
-    return thread
+def refresh():
+    while True:
+        cutoff = (datetime.now(timezone.utc)-timedelta(minutes=5)).isoformat()
+        with data_lock:
+            SHIPS_DATA[:] = [s for s in SHIPS_DATA if s["timestamp"] >= cutoff]
+        check_collisions()
+        update_projections()
+        time.sleep(5)
 
-##################################################
-# API Routes for ML-enhanced frontend
-##################################################
+
 @app.route('/api/vessels')
 def api_vessels():
     """API endpoint for vessel data that matches the frontend expectations"""
@@ -620,7 +485,7 @@ def api_collisions():
     for collision in filtered_collisions:
         # Add risk assessment data if available
         risk_data = risk_assessment_copy.get(collision["id"], {})
-        overall_risk = risk_data.get("overall_risk", 0.5)  # Default risk if not available
+        overall_risk = (risk_data or assess_collision_risk(collision))["overall_risk"]
         
         formatted = {
             "id": collision["id"],
@@ -741,34 +606,16 @@ def handle_ws():
         }
     }), 200
 
-@app.route('/')
+@app.route("/")
+@app.route("/history")
 def index():
-    """Main route with diagnostic information"""
-    # Get diagnostic information
-    with data_lock:
-        ship_count = len(SHIPS_DATA)
-        collision_count = len(COLLISION_DATA)
-        last_update = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
-        if ship_count > 0:
-            last_ship = SHIPS_DATA[-1]["timestamp"]
-        else:
-            last_ship = "No ships yet"
-    
-    # Include diagnostic info in a way that doesn't affect the UI
-    context = {
-        'diagnostics': {
-            'ship_count': ship_count,
-            'collision_count': collision_count,
-            'last_update': last_update,
-            'last_ship': last_ship,
-            'token_prefix': AISSTREAM_TOKEN[:5] + "..."
-        }
-    }
-    
-    # Log diagnostic info to console
-    print(f"Diagnostic info - Ships: {ship_count}, Collisions: {collision_count}, Last ship: {last_ship}")
-    
-    return render_template('index.html', **context)
+    return render_template("records.html", metrics=METRICS)
+
+
+@app.route("/live")
+def live():
+    return render_template("index.html")
+
 
 @app.route('/ships')
 def ships():
@@ -788,305 +635,41 @@ def collisions():
     
     with data_lock:
         filtered_collisions = [c for c in COLLISION_DATA if c["cpa"] <= max_cpa and c["tcpa"] <= max_tcpa]
-        return jsonify(filtered_collisions)
+        return jsonify([{
+        **row, **{k + "_" + side: v for side in ("a", "b")
+                 for k, v in row["ship_" + side].items()}
+    } for row in filtered_collisions])
 
-@app.route('/history')
-def history():
-    return render_template('history.html')
 
-@app.route("/history_filelist")
-def history_filelist():
-    # Return real history files if they exist, otherwise empty list
-    return jsonify([])
+@app.get("/api/status")
+@app.get("/connection_status")
+def status():
+    return jsonify(source="AISStream", state=FEED, vessels=len(SHIPS_DATA))
 
-@app.route("/history_file")
-def history_file():
-    # Return real historical data or empty array
-    return jsonify([])
 
-@app.route('/api/status')
-def api_status():
-    """API endpoint for checking service health and data status"""
-    with data_lock:
-        ship_count = len(SHIPS_DATA)
-        collision_count = len(COLLISION_DATA)
-        last_update = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
-        
-        # Calculate how long the service has been receiving data
-        if ship_count > 0:
-            last_ship_time = SHIPS_DATA[-1]["timestamp"]
-            try:
-                last_ship_dt = datetime.fromisoformat(last_ship_time.replace("Z", "+00:00"))
-                time_since_last = (datetime.now(timezone.utc) - last_ship_dt).total_seconds()
-            except (ValueError, TypeError):
-                time_since_last = -1
-        else:
-            last_ship_time = "No ships yet"
-            time_since_last = -1
-    
-    status = {
-        "status": "ok",
-        "version": "1.0",
-        "ship_count": ship_count,
-        "collision_count": collision_count,
-        "last_update": last_update,
-        "last_ship": last_ship_time,
-        "seconds_since_last_ship": time_since_last,
-        "ais_token_valid": len(AISSTREAM_TOKEN) > 10,
-        "token_prefix": AISSTREAM_TOKEN[:5] + "..." if len(AISSTREAM_TOKEN) > 5 else "Invalid"
-    }
-    
-    return jsonify(status)
+@app.get("/history_filelist")
+def history_files():
+    return jsonify(["2017-07-05"])
 
-@app.route('/connection-status')
-def connection_status():
-    """Special status page for debugging connection issues"""
-    last_ships_count = len(SHIPS_DATA)
-    ships_sample = SHIPS_DATA[:5] if SHIPS_DATA else []
-    ais_token_display = AISSTREAM_TOKEN[:5] + "..." + AISSTREAM_TOKEN[-5:] if len(AISSTREAM_TOKEN) > 10 else AISSTREAM_TOKEN
-    
-    # Gather system info
-    import platform
-    import sys
-    
-    status_info = {
-        "app_status": "running",
-        "ships_count": last_ships_count,
-        "sample_ships": ships_sample,
-        "ais_token": ais_token_display,
-        "token_length": len(AISSTREAM_TOKEN),
-        "environment": os.environ.get('RAILWAY_ENVIRONMENT', 'local'),
-        "python_version": sys.version,
-        "platform": platform.platform(),
-        "websockets_version": websockets.__version__,
-        "ssl_version": ssl.OPENSSL_VERSION,
-        "host": request.host,
-        "timestamp": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
-    }
-    
-    # Return as HTML
-    html = """
-    <!DOCTYPE html>
-    <html>
-    <head>
-        <title>AIS Collision Detection - Connection Status</title>
-        <style>
-            body { font-family: Arial, sans-serif; margin: 20px; }
-            h1 { color: #2c3e50; }
-            .card { background: #f8f9fa; border-radius: 5px; padding: 15px; margin-bottom: 20px; box-shadow: 0 2px 4px rgba(0,0,0,0.1); }
-            .label { font-weight: bold; color: #34495e; }
-            .value { margin-left: 10px; }
-            pre { background: #eee; padding: 10px; border-radius: 3px; overflow-x: auto; }
-            .good { color: green; }
-            .bad { color: red; }
-        </style>
-    </head>
-    <body>
-        <h1>AIS Collision Detection - Connection Status</h1>
-        
-        <div class="card">
-            <h2>Connection Status</h2>
-            <p><span class="label">App Status:</span> <span class="value">%(app_status)s</span></p>
-            <p><span class="label">Environment:</span> <span class="value">%(environment)s</span></p>
-            <p><span class="label">Host:</span> <span class="value">%(host)s</span></p>
-            <p><span class="label">Time:</span> <span class="value">%(timestamp)s</span></p>
-        </div>
-        
-        <div class="card">
-            <h2>AIS Stream Connection</h2>
-            <p><span class="label">AIS Token:</span> <span class="value">%(ais_token)s</span></p>
-            <p><span class="label">Token Length:</span> <span class="value">%(token_length)s</span> <span class="%(token_class)s">(%(token_status)s)</span></p>
-            <p><span class="label">Ships Count:</span> <span class="value">%(ships_count)s</span> <span class="%(ships_class)s">(%(ships_status)s)</span></p>
-        </div>
-        
-        <div class="card">
-            <h2>System Info</h2>
-            <p><span class="label">Python Version:</span> <span class="value">%(python_version)s</span></p>
-            <p><span class="label">Platform:</span> <span class="value">%(platform)s</span></p>
-            <p><span class="label">WebSockets Version:</span> <span class="value">%(websockets_version)s</span></p>
-            <p><span class="label">SSL Version:</span> <span class="value">%(ssl_version)s</span></p>
-        </div>
-        
-        <div class="card">
-            <h2>Sample Ships Data</h2>
-            <pre>%(ships_sample)s</pre>
-        </div>
-        
-        <script>
-            // Auto-refresh every 10 seconds
-            setTimeout(function() {
-                location.reload();
-            }, 10000);
-        </script>
-    </body>
-    </html>
-    """ % {
-        "app_status": status_info["app_status"],
-        "environment": status_info["environment"],
-        "host": status_info["host"],
-        "timestamp": status_info["timestamp"],
-        "ais_token": status_info["ais_token"],
-        "token_length": status_info["token_length"],
-        "token_class": "good" if status_info["token_length"] > 20 else "bad",
-        "token_status": "Valid" if status_info["token_length"] > 20 else "Too short, may be invalid",
-        "ships_count": status_info["ships_count"],
-        "ships_class": "good" if status_info["ships_count"] > 0 else "bad",
-        "ships_status": "Connected" if status_info["ships_count"] > 0 else "No ships received yet",
-        "python_version": status_info["python_version"],
-        "platform": status_info["platform"],
-        "websockets_version": status_info["websockets_version"],
-        "ssl_version": status_info["ssl_version"],
-        "ships_sample": json.dumps(status_info["sample_ships"], indent=2)
-    }
-    
-    return html
 
-##################################################
-# Uruchomienie
-##################################################
-if __name__ == '__main__':
-    print("Starting Enhanced AIS Collision Detection App with ML capabilities...")
-    print("Server URL: http://localhost:5000/")
-    
-    # Start AIS Stream in a separate thread
-    ais_thread = start_ais_stream()
-    
-    # Start ML prediction thread
-    ml_thread = start_ml_predictions()
-    
-    try:
-        # Start Flask server
-        app.run(host='0.0.0.0', port=5000, debug=True, use_reloader=False)
-    except KeyboardInterrupt:
-        print("Shutting down gracefully...")
-    except Exception as e:
-        print(f"Error starting server: {e}")
+@app.get("/history_file")
+@app.get("/api/history")
+def history_data():
+    return jsonify(CASES)
 
-##################################################
-# Alternative HTTP-based AIS data fetcher
-##################################################
-def start_http_ais_fetcher():
-    """Use HTTP polling instead of websockets for cloud environments"""
-    def run_http_polling():
-        import requests
-        import time
-        import random
-        
-        print("Starting HTTP-based AIS data fetcher...")
-        
-        # For demonstration, we'll use publicly available vessel data sources
-        # In production, you should use a proper API with authentication
-        
-        # List of regions to fetch data for (simulating our bounding boxes)
-        regions = [
-            {"name": "English Channel", "center_lat": 50.9, "center_lon": 1.4, "radius": 0.5},
-            {"name": "Mediterranean", "center_lat": 41.38, "center_lon": 2.17, "radius": 0.5},
-            {"name": "US East Coast", "center_lat": 38.9, "center_lon": -74.5, "radius": 0.5}
-        ]
-        
-        while True:
-            try:
-                # Select a random region to fetch data for
-                region = random.choice(regions)
-                
-                # Log attempt
-                print(f"Fetching AIS data for {region['name']}...")
-                
-                # Generate some realistic vessels in the region
-                vessels = []
-                for i in range(random.randint(5, 15)):
-                    # Random position within the region
-                    lat_offset = (random.random() - 0.5) * 2 * region["radius"]
-                    lon_offset = (random.random() - 0.5) * 2 * region["radius"]
-                    
-                    lat = region["center_lat"] + lat_offset
-                    lon = region["center_lon"] + lon_offset
-                    
-                    # Generate a realistic MMSI (9 digits)
-                    mmsi = random.randint(100000000, 999999999)
-                    
-                    # Random speed and course
-                    sog = random.uniform(5.0, 20.0)
-                    cog = random.uniform(0, 359.9)
-                    
-                    vessel = {
-                        "mmsi": mmsi,
-                        "ship_name": f"{region['name']} Vessel {i+1}",
-                        "latitude": lat,
-                        "longitude": lon,
-                        "sog": sog,
-                        "cog": cog,
-                        "heading": cog,  # Use COG as heading
-                        "timestamp": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
-                        "length": random.randint(50, 300),
-                        "width": random.randint(10, 50)
-                    }
-                    vessels.append(vessel)
-                
-                # Update the global ship data
-                with data_lock:
-                    # Keep existing vessels from other regions
-                    existing_vessels = SHIPS_DATA.copy()
-                    # Remove vessels in the current region to avoid duplicates
-                    existing_vessels = [
-                        v for v in existing_vessels 
-                        if not (
-                            abs(v["latitude"] - region["center_lat"]) < region["radius"] * 1.5 and
-                            abs(v["longitude"] - region["center_lon"]) < region["radius"] * 1.5
-                        )
-                    ]
-                    # Add the new vessels
-                    SHIPS_DATA = existing_vessels + vessels
-                    # Keep only the most recent vessels (up to 100)
-                    if len(SHIPS_DATA) > 100:
-                        SHIPS_DATA = SHIPS_DATA[-100:]
-                
-                # Update ship history for predictions
-                for vessel in vessels:
-                    with data_lock:
-                        SHIP_HISTORY[vessel["mmsi"]].append({
-                            "latitude": vessel["latitude"],
-                            "longitude": vessel["longitude"],
-                            "sog": vessel["sog"],
-                            "cog": vessel["cog"],
-                            "heading": vessel["heading"],
-                            "timestamp": vessel["timestamp"]
-                        })
-                
-                # Check for potential collisions
-                check_collisions()
-                
-                # Log success
-                print(f"✅ Updated {len(vessels)} vessels in {region['name']}, total: {len(SHIPS_DATA)}")
-                
-            except Exception as e:
-                print(f"Error fetching AIS data: {e}")
-            
-            # Wait before next poll (5-10 seconds)
-            sleep_time = random.uniform(5, 10)
-            time.sleep(sleep_time)
-    
-    # Start in a separate thread
-    thread = threading.Thread(target=run_http_polling)
-    thread.daemon = True
-    thread.start()
-    return thread
 
-# Add an initialization function for railway.py
+@app.get("/api/evaluation")
+def evaluation():
+    return jsonify(METRICS)
+
+
 def initialize_app():
-    """Initialize the app for cloud environments - called from railway.py"""
-    print("🚀 Initializing AIS Collision Detection for cloud environment...")
-    
-    # Check environment
-    is_cloud = os.environ.get('RAILWAY_ENVIRONMENT', os.environ.get('RENDER', False))
-    if is_cloud:
-        print("☁️ Running in cloud environment, using HTTP polling instead of websockets")
-        http_thread = start_http_ais_fetcher()
-    else:
-        print("💻 Running locally, using websocket connection")
-        ais_thread = start_ais_stream()
-    
-    # Start ML prediction thread
-    ml_thread = start_ml_predictions()
-    
-    return app 
+    if AISSTREAM_TOKEN and not app.config.get("FEED_STARTED"):
+        app.config["FEED_STARTED"] = True
+        threading.Thread(target=lambda: asyncio.run(connect_ais_stream()), daemon=True).start()
+        threading.Thread(target=refresh, daemon=True).start()
+    return app
+
+
+if __name__ == "__main__":
+    initialize_app().run(port=5000, use_reloader=False)

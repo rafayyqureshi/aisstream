@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AIS Stream | Forecast evaluation</title>
+<style>
+body{max-width:800px;margin:6vh auto;padding:0 6%;background:#f7f8f2;color:#102923;font:18px/1.6 system-ui}
+h1{line-height:1.1;letter-spacing:-.05em}a{color:#175c48}article{padding:5%;background:#102923;color:white;border-radius:18px}
+input{width:100%;accent-color:#c6f198}strong{color:#c6f198}output{display:block}
+</style>
+<main>
+<a href="/live">Optional live feed</a> · <a href="/api/evaluation">Metrics JSON</a> · <a href="/api/history">Records</a>
+<h1>How far off was the vessel forecast?</h1>
+<p>Gothenburg · 5 July 2017 · Danish Maritime Authority via MovingPandas</p>
+<p>Explore 100 historical cases from {{ metrics.test_ships }} unseen ships. Each record compares a constant-course forecast to an observation exactly 60 seconds later. A random forest estimates the size of that miss before the next observation arrives.</p>
+<article>
+<label for="case">Held-out record <strong id="count"></strong></label>
+<input id="case" type="range" min="0" value="0" max="99">
+<output id="position"></output><output id="forecast"></output><output id="observed"></output>
+<p><strong id="errors"></strong></p>
+</article>
+<p>Across {{ metrics.test_rows }} test cases, the mean absolute error in estimating the miss was {{ "%.2f"|format(metrics.forest_mae_m) }} m. A constant training median gave {{ "%.2f"|format(metrics.baseline_mae_m) }} m.</p>
+<p>Historical research only. Do not use for navigation.</p></main>
+<script>
+const field = id => document.getElementById(id);
+const slider = field('case');
+fetch('/api/history').then(r=>r.json()).then(rows=>{
+  function show(){
+    const d=rows[slider.value];
+    field('count').textContent=(Number(slider.value)+1)+' / '+rows.length;
+    field('position').textContent=d.t.slice(11,19)+' · '+d.SOG+' kn · '+d.COG+'°';
+    field('forecast').textContent='Forecast · '+d.pred_lat.toFixed(5)+', '+d.pred_lon.toFixed(5);
+    field('observed').textContent='Observed · '+d.lat_end.toFixed(5)+', '+d.lon_end.toFixed(5);
+    field('errors').textContent='Estimated miss '+d.estimated.toFixed(1)+' m · Actual miss '+d.error.toFixed(1)+' m';
+  }
+  slider.oninput=show;
+  show();
+}).catch(()=>{field('position').textContent='Historical records unavailable.'});
+</script></html>

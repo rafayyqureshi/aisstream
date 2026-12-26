@@ -1,9 +1,3 @@
-import os
+from app import initialize_app
 
-# Set RENDER environment variable to true for production
-os.environ['RENDER'] = 'true'
-
-from app import app
-
-if __name__ == "__main__":
-    app.run() 
+app = initialize_app()

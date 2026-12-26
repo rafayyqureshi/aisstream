@@ -47,3 +47,5 @@ env/
 *.pyc
 ais_pipeline.egg-info/
 
+
+*.gpkg

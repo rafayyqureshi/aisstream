@@ -20,8 +20,8 @@
 // -----------------------------------------------------------
 function initSharedMap(mapContainerId) {
   const map = L.map(mapContainerId, {
-    center: [50, 0],
-    zoom: 5
+    center: [57.67, 11.87],
+    zoom: 11
   });
 
   // Warstwa bazowa OSM
